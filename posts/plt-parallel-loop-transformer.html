@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PLT — how a loop transformer runs its loops in parallel — Research Notes</title>
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+  .callout{ background:#fff; border-left:4px solid #4A8ED4; padding:.6rem 1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  .keypt{ background:#fff; border-left:4px solid #3DBD79; padding:.6rem 1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  .warn{ background:#fff; border-left:4px solid #F06B7F; padding:.6rem 1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  pre.calc{ background:#0f1b2d; color:#e6edf3; border-radius:8px; padding:.8rem 1rem; overflow-x:auto;
+            font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.86rem; line-height:1.5; }
+  .qa{ border-left:3px solid #E8900D; padding:.1rem 0 .1rem 1rem; margin:1.3rem 0; }
+  .qa > .q{ font-weight:700; color:#b56b00; margin-bottom:.3rem; }
+  table{ border-collapse:collapse; margin:.8rem 0; }
+  th,td{ border:1px solid #d0d7de; padding:.3rem .6rem; text-align:left; vertical-align:top; }
+</style>
+</head>
+<body class="note-page">
+
+<p class="back"><a href="../index.html">&larr; Back to blog</a></p>
+
+<h1>PLT — how a loop transformer runs its loops in parallel</h1>
+<p class="paper-meta">Paper: <em>Parallel Loop Transformer for Efficient Test-Time Computation Scaling</em> — Bohong Wu,
+Mengzhao Chen, Xiang Luo, Shen Yan et al. (ByteDance Seed), Oct 2025,
+<a href="https://arxiv.org/abs/2510.24824">arXiv:2510.24824</a>.
+This note covers the one-position shift that removes the wait between loops, how one decoding step runs all
+loops as a small batch, which token goes through which loop, and how KV sharing + a gated 64-token window keep memory flat.</p>
+
+<!-- ============================================================ -->
+<section class="section paper-summary">
+<h2>📄 Paper Summary</h2>
+
+<h3>The problem</h3>
+<pre class="calc">vanilla loop transformer (L loops, same weights):
+  token i:  loop1 → loop2 → loop3 → predict       ← each loop waits for the one before
+  cost per token:  L forward passes · L× latency · L× KV cache</pre>
+
+<h3>The two parts of PLT</h3>
+<ol>
+  <li><b>Cross-Loop Parallelism (CLP).</b> Loop l at position i takes the output of loop l−1 at position
+      <b>i−1</b> (shift right by one), plus the embedding e<sub>i</sub>. Inside one decoding step, no loop waits for another,
+      so all L loops run in one forward pass as a batch of L rows.</li>
+  <li><b>Efficient representation enhancement.</b> Loops 2…L do not keep their own full KV cache; they attend to
+      loop 1's K/V (<b>KV share</b>, "global"), plus their own K/V over the last w = 64 tokens (<b>sliding window</b>,
+      "local"). A per-head sigmoid gate mixes the two.</li>
+</ol>
+
+<h3>Cost (Table 1)</h3>
+<table>
+  <tr><th></th><th>Compute</th><th>KV cache</th><th>Decode latency</th></tr>
+  <tr><td>Vanilla transformer</td><td>C</td><td>O(nd)</td><td>t</td></tr>
+  <tr><td>Vanilla loop</td><td>LC</td><td>O(Lnd)</td><td>Lt</td></tr>
+  <tr><td>Loop + CLP</td><td>LC</td><td>O(Lnd)</td><td>~t</td></tr>
+  <tr><td>Loop + CLP + KV share</td><td>LC</td><td>O(nd)</td><td>~t</td></tr>
+  <tr><td><b>PLT</b> (+ G-SWA)</td><td>LC</td><td>O(nd + (L−1)wd)</td><td>~t</td></tr>
+</table>
+
+<h3>Results (Seed-MoE 680M active / 13B total, 150B tokens, bs = 4)</h3>
+<table>
+  <tr><th>Model</th><th>Avg acc</th><th>Latency</th><th>KV cache</th></tr>
+  <tr><td>Baseline</td><td>34.7</td><td>4.8 ms</td><td>280M</td></tr>
+  <tr><td>+ loop-2 (serial)</td><td>39.7</td><td>9.4 ms</td><td>560M</td></tr>
+  <tr><td>+ CLP</td><td>39.6</td><td>5.9 ms</td><td>560M</td></tr>
+  <tr><td>+ KV share</td><td>36.2</td><td>4.8 ms</td><td>280M</td></tr>
+  <tr><td>+ G-SWA = <b>PLT-2</b></td><td><b>39.7</b></td><td><b>4.9 ms</b></td><td><b>284M</b></td></tr>
+  <tr><td><b>PLT-3</b></td><td><b>40.8</b></td><td>5.0 ms</td><td>287M</td></tr>
+</table>
+<ul>
+  <li><b>Same accuracy, smaller model:</b> PLT-2 with 1.7B/40B (2/3 of the layers) gets avg 62.6 vs 62.1 for the
+      2.5B/60B baseline, with ~30% lower latency and ~2/3 of the KV cache.</li>
+  <li><b>Batch size:</b> PLT-2 stays at 1.02–1.06× baseline latency from bs 4 to 64. CLP alone grows to 1.50× at
+      bs 64, so it is KV sharing that keeps large batches cheap.</li>
+</ul>
+<div class="warn">Main models are in-house Seed-MoE; training details are "withheld due to confidentiality". The speed-up
+relies on decoding being memory-bound — it is measured on one GPU with FP8 attention + W4A8 linear layers.</div>
+</section>
+
+<!-- ============================================================ -->
+<section class="section key-notes">
+<h2>🖊 My Key Notes</h2>
+
+<h3>Q&amp;A — how the parallel works</h3>
+
+<div class="qa"><div class="q">How does the parallel work?</div>
+<p>Change what each loop reads. Loop l at position i reads loop (l−1) at the <b>previous</b> position i−1, not
+the same position:</p>
+<pre class="calc">loop 1 input at pos i  =  e_i
+loop 2 input at pos i  =  e_i + h1(pos i-1)
+loop 3 input at pos i  =  e_i + h2(pos i-1)
+
+training:  H(l) = f( E + shift_right(H(l-1)) ;  K_share, V_share )   (shift puts 0 at the front)</pre>
+<p>Decoding example, L = 3: token t5 just arrived, we want t6.</p>
+<pre class="calc">loop 1 at pos 5 needs e5              → have it
+loop 2 at pos 5 needs h1(pos 4)       → made in the LAST step
+loop 3 at pos 5 needs h2(pos 4)       → made in the LAST step
+
+one forward pass, batch of 3 rows:
+  row 0: loop 1, input e5
+  row 1: loop 2, input e5 + h1(pos4)
+  row 2: loop 3, input e5 + h2(pos4)
+→ loop-3 output → classifier → t6</pre>
+<p>Why the extra rows are almost free: decoding is <b>memory-bound</b>. Most time goes to loading weights from GPU
+memory; loading them once for 3 rows costs about the same as for 1 row. So 3× compute at ~1× latency.</p></div>
+
+<div class="qa"><div class="q">So t1 is only in loop 1, with no further loops?</div>
+<p>No. t1 goes through all 3 loops, but each later loop is one position to the right — a <b>diagonal</b> path
+(this is Figure 2 of the paper).</p>
+<pre class="calc">            pos 1        pos 2              pos 3              pos 4
+loop 1:     e1           e2                 e3                 e4
+loop 2:     e1 + 0       e2 + h1(pos1)      e3 + h1(pos2)      e4 + h1(pos3)
+loop 3:     e1 + 0       e2 + h2(pos1)      e3 + h2(pos2)      e4 + h2(pos3)
+            ↓            ↓                  ↓                  ↓
+predicts:   t2           t3                 t4                 t5
+
+follow t1:  loop1 @ pos1  →  loop2 @ pos2  →  loop3 @ pos3  →  predicts t4</pre>
+<p>Position 1 still runs loops 2 and 3, but there is no token on its left, so the shift gives <b>0</b>: they only get
+e1 + 0 (plus attention to loop 1's shared KV). Only the first L−1 positions have this.</p>
+<p>In decoding, one pass computes the pos-5 column. Seen as chains: loop 1 starts t5's chain, loop 2 is step 2 of
+t4's chain, loop 3 is step 3 of t3's chain, which ends here and predicts t6.</p></div>
+
+<div class="qa"><div class="q">So the input e5 + h1(pos4) is just an addition of two features?</div>
+<p>Yes — element-wise addition of two vectors of the same size d (Algorithm 2: B = E + shift(H)). No concat, and no
+extra projection layer is mentioned.</p>
+<pre class="calc">e5        = [ 0.2, -0.1,  0.5,  0.0]     token embedding of t5
+h1(pos4)  = [ 1.0,  0.3, -0.2,  0.4]     loop-1 last-layer hidden state at pos 4
+---------------------------------------
+input     = [ 1.2,  0.2,  0.3,  0.4]     → loop 2 (same shared layers)</pre>
+<ul>
+  <li><b>h1(pos4)</b> carries what loop 1 already worked out up to t4 — the "deeper" information passed along.</li>
+  <li><b>e5</b> tells this loop which token sits at its own position.</li>
+</ul>
+<p>Like a residual connection: current token's embedding + the state carried in from the left neighbor.</p></div>
+
+<div class="qa"><div class="q">How is memory kept flat?</div>
+<pre class="calc">non-first loop, per layer (Algorithm 3):
+  Q, K, V   = f_qkv(H)
+  y_global  = Attn(Q, K_share, V_share)        ← loop 1's full KV, no extra cache
+  y_local   = SWA(Q, K, V, w = 64)             ← own KV, last 64 tokens only
+  g         = sigmoid(f_gate(Q))               ← one scalar per head
+  y         = g · y_local + (1 − g) · y_global</pre>
+<p>KV share alone drops accuracy 39.6 → 36.2 (each loop loses its own KV). The 64-token window brings it back to
+39.7 for +1.4% KV (280M → 284M).</p></div>
+
+<div class="qa"><div class="q">What does the shift cost?</div>
+<ul>
+  <li>Loop l at position i never sees loop (l−1)'s output for the <b>same</b> token; it only sees the current token through
+      e<sub>i</sub> and attention to the shared KV. Yet accuracy matches serial looping (39.6 vs 39.7).</li>
+  <li>The "free compute" holds only while decoding is memory-bound. CLP alone is 1.23× at bs 4 but 1.50× at bs 64.</li>
+</ul></div>
+
+</section>
+
+</body>
+</html>

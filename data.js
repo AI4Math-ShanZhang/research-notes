@@ -47,6 +47,14 @@ const BLOG = {
       ],
       notes: [
         {
+          title:   "PLT — How a Loop Transformer Runs Its Loops in Parallel",
+          file:    "posts/plt-parallel-loop-transformer.html",
+          date:    "2026-11-01",
+          paper:   "Wu, Chen, Luo, Yan et al. (ByteDance Seed) · arXiv:2510.24824",
+          tags:    ["looped TF", "parallel decoding", "KV cache", "sliding window", "inference efficiency", "Q&A"],
+          summary: "Loop l at position i reads loop l−1 at position i−1 (shift right by one) plus the embedding e_i — a plain vector addition — so in one decoding step no loop waits for another and all L loops run as a batch of L rows at ~1× latency, because decoding is memory-bound. Worked grid of which token goes through which loop (t1: loop 1 @ pos 1 → loop 2 @ pos 2 → loop 3 @ pos 3 → predicts t4; position 1 gets 0 from the shift), plus how loop-1 KV sharing and a gated 64-token window keep the KV cache flat.",
+        },
+        {
           title:   "Deep Declarative Networks — a Layer Defined by \"argmin\"",
           file:    "posts/deep-declarative-networks.html",
           date:    "2026-10-28",
@@ -136,6 +144,11 @@ const BLOG = {
         },
       ],
       papers: [
+        {
+          name:    "Parallel Loop Transformer for Efficient Test-Time Computation Scaling",
+          link:    "https://arxiv.org/abs/2510.24824",
+          summary: "Wu, Chen, Luo, Yan et al. (ByteDance Seed). Makes a loop transformer about as fast as a normal one: each loop reads the previous loop's output from the previous token (a one-position shift), so at decode time all loops of a step run together in one forward pass, and later loops reuse the first loop's KV cache plus a gated 64-token sliding window. On a 680M-active MoE, 2 loops lift average accuracy from 34.7 to 39.7 at 4.9 ms vs 4.8 ms latency and +1.4% KV cache (serial looping: 9.4 ms, 2× KV), and a 1.7B-active PLT-2 matches a 2.5B baseline with ~30% lower latency.",
+        },
         {
           name:    "Deep Declarative Networks: A New Hope",
           link:    "https://arxiv.org/abs/1909.04866",
