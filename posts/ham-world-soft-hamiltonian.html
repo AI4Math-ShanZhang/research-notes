@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HaM-World — q/p/c latents, the learned energy, and planning without an actor — Research Notes</title>
+<link rel="stylesheet" href="../assets/blog.css">
+<style>
+  .callout{ background:#fff; border-left:4px solid #4A8ED4; padding:.6rem 1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  .keypt{ background:#fff; border-left:4px solid #3DBD79; padding:.6rem 1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  .warn{ background:#fff; border-left:4px solid #F06B7F; padding:.6rem 1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  pre.calc{ background:#0f1b2d; color:#e6edf3; border-radius:8px; padding:.8rem 1rem; overflow-x:auto;
+            font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.86rem; line-height:1.5; }
+  .qa{ border-left:3px solid #E8900D; padding:.1rem 0 .1rem 1rem; margin:1.3rem 0; }
+  .qa > .q{ font-weight:700; color:#b56b00; margin-bottom:.3rem; }
+  table{ border-collapse:collapse; margin:.8rem 0; }
+  th,td{ border:1px solid #d0d7de; padding:.3rem .6rem; text-align:left; vertical-align:top; }
+</style>
+</head>
+<body class="note-page">
+
+<p class="back"><a href="../index.html">&larr; Back to blog</a></p>
+
+<h1>HaM-World — q/p/c latents, the learned energy, and planning without an actor</h1>
+<p class="paper-meta">Paper: <em>HaM-World: Soft-Hamiltonian World Models with Selective Memory for Planning</em> —
+Haoyun Tang, Haodong Cui, Keyao Xu, Zhandong Mei &amp; Kun Wang (XJTU · HUST · Nankai · NTU), 2026,
+<a href="https://arxiv.org/abs/2605.05951">arXiv:2605.05951</a> ·
+<a href="https://github.com/HaoyunT/HaM_World">code</a>.
+This note covers Figure 1, what q / p / c are, how the learned energy shapes q and p, how to compute the
+Hamiltonian alignment loss in code, what f_core is, and why the model keeps a reward head and a critic but has no actor.</p>
+
+<!-- ============================================================ -->
+<section class="section paper-summary">
+<h2>📄 Paper Summary</h2>
+
+<h3>The idea in one picture</h3>
+<pre class="calc">o_t → encoder → z_t = [ q (8) | p (8) | c (32) ]        Mamba memory h_t (2 layers, 128)
+
+q, p :  update = (1−α) · network path  +  α · energy path (∂H/∂p, −∂H/∂q)  +  action push G·a
+c    :  update = plain network, no energy rule
+
+action:  CEM search in imagination (horizon 6, 128 plans, 16 elites, 6 iterations)
+         score = Σ predicted rewards + γ⁶ · value          ← no actor network</pre>
+
+<h3>Training loss</h3>
+<pre class="calc">L = L_repr (JEPA vs EMA target) + L_dyn (1-step) + L_roll (multi-step)
+  + L_reward + L_value (DreamerV3-style symlog twohot, λ-returns)
+  + 0.1 · L_policy (behavior cloning, only to warm-start CEM)
+  + L_geo  (L_ham + L_energy + …)</pre>
+
+<h3>Results (DMC, state input, 100k env steps, 3 seeds)</h3>
+<table>
+  <tr><th>Method</th><th>Finger Spin</th><th>Reacher Easy</th><th>Cheetah Run</th><th>Cartpole Swingup</th><th>Avg AUC</th></tr>
+  <tr><td>SAC</td><td>173.6</td><td>118.9</td><td>108.5</td><td>65.8</td><td>70.9</td></tr>
+  <tr><td>DreamerV3</td><td>72.3</td><td>18.4</td><td><b>216.4</b></td><td>55.8</td><td>58.6</td></tr>
+  <tr><td>TD-MPC2</td><td>232.2</td><td>105.1</td><td>155.7</td><td>15.0</td><td>107.7</td></tr>
+  <tr><td><b>HaM-World</b></td><td><b>254.0</b></td><td><b>150.6</b></td><td>184.4</td><td>58.9</td><td><b>117.9</b></td></tr>
+</table>
+<ul>
+  <li><b>Rollout error</b> (k = 3, 5, 7 steps): average latent MSE 1.82 vs 4.02 (TD-MPC2) and 12.77 (DreamerV3); wins
+      11/12 cells. But the error grows faster, and by <b>k = 20 it is worse</b> than the baselines on all 4 tasks.</li>
+  <li><b>OOD</b> (12 perturbations: mass, damping, action delay, masking): highest absolute return in all 12, but
+      not always the best <i>normalized</i> retention.</li>
+</ul>
+
+<h3>Ablations (Cheetah / Finger return)</h3>
+<table>
+  <tr><th>Variant</th><th>Cheetah</th><th>Finger</th></tr>
+  <tr><td>Full</td><td>184.4</td><td>254.0</td></tr>
+  <tr><td>No memory</td><td><b>59.2</b></td><td><b>34.0</b></td></tr>
+  <tr><td>Mamba → GRU</td><td>121.1</td><td>235.6</td></tr>
+  <tr><td>No q/p/c split + geometry losses</td><td>169.8</td><td>247.7</td></tr>
+  <tr><td>Hard Hamiltonian (α = 1)</td><td>158.6</td><td>226.7</td></tr>
+  <tr><td>No action push G</td><td>153.6</td><td>219.3</td></tr>
+</table>
+<div class="warn"><b>Memory does most of the work.</b> The paper says so itself: memory gives the larger gain, and the
+Soft-Hamiltonian geometry gives "smaller but consistent" gains. Also: state input only, no pixels, and absolute
+returns are low (max is 1000) because of the 100k-step budget.</div>
+</section>
+
+<!-- ============================================================ -->
+<section class="section key-notes">
+<h2>🖊 My Key Notes</h2>
+
+<h3>Q&amp;A</h3>
+
+<div class="qa"><div class="q">How do I read Figure 1, and what are q, p and c?</div>
+<table>
+  <tr><th>Block</th><th>Size</th><th>Meaning</th><th>Update</th></tr>
+  <tr><td><b>q</b></td><td>8</td><td>"configuration", like <i>where</i></td><td>network + energy</td></tr>
+  <tr><td><b>p</b></td><td>8</td><td>"momentum", like <i>how fast</i></td><td>network + energy + action push</td></tr>
+  <tr><td><b>c</b></td><td>32</td><td>context: contact, friction, task meaning, noise</td><td>network only</td></tr>
+</table>
+<p>The encoder outputs 48 numbers, and the model just cuts them 8 / 8 / 32. q and p are <b>not</b> real physical
+position and velocity. They are pushed by the losses to <i>behave like</i> a position/momentum pair.</p>
+<pre class="calc">LEFT  (World Model Rollout):  x_t → Encoder → z_t=[q,p,c],  memory M_t on top
+                               CEM picks a_t → latent dynamics → z_(t+1) → …   (imagined, horizon 6)
+
+TOP-RIGHT (World Model Learning):  the energy surface H(q,p); training (∇L) turns a bumpy
+                                   random surface into a smooth bowl with clear contours
+
+BOTTOM-RIGHT (Latent Dynamics):
+   energy path:   q̇ = ∂H/∂p      ṗ = −∂H/∂q + G·a      (weight α)
+   network path:  f(q,p,c,a,h) → Δq_net, Δp_net         (weight 1−α)
+   c path:        f(q,p,c,a,h) → Δc</pre></div>
+
+<div class="qa"><div class="q">How does the energy shape q and p?</div>
+<p><b>1. It sets the direction of motion.</b> q moves by ∂H/∂p, p moves by −∂H/∂q. Spring example,
+H = ½q² + ½p², step 0.1:</p>
+<pre class="calc">∂H/∂p = p,  ∂H/∂q = q
+start:  q = 1.00, p =  0.00   H = 0.500
+step 1: q = 1.00, p = −0.10   H = 0.505
+step 2: q = 0.99, p = −0.20   H = 0.510
+→ the point goes AROUND the circle q² + p² = 1 (an energy contour): no blow-up, no collapse</pre>
+<p>The direction (∂H/∂p, −∂H/∂q) is always at a right angle to the energy gradient, so H does not change to first
+order. When the planner feeds the model's output back into itself 6 times, a plain MLP can drift out of range or
+squash all plans to one point; following energy contours stops both.</p>
+<p><b>2. Only the action changes energy.</b> ṗ = −∂H/∂q <b>+ G·a</b>. No action → slide along one contour; with
+action → jump to another contour. Measured: corr(sign ΔH, push) = 0.757.</p>
+<p><b>3. "Soft" = mixed with a network</b>, because friction and contact break pure energy rules. α starts at 0.1
+and rises to at most 0.5.</p>
+<pre class="calc">Δq = (1−α)·Δq_net + α·∂H/∂p
+Δp = (1−α)·Δp_net − α·∂H/∂q + G·a
+α = 0.5, energy says Δq = −0.10, network says −0.14  →  Δq = −0.12</pre>
+<p><b>4. Two losses pull things toward the energy rule:</b></p>
+<pre class="calc">L_ham    = ‖Δq_net − ∂H/∂p‖² + ‖Δp_net + ∂H/∂q‖²   ← network path should follow the energy flow
+L_energy = (H(q_(t+1), p_(t+1)) − H(q_t, p_t))²      ← only when action ≈ 0: energy should not change</pre>
+<p>There is no "true energy" label. The encoder learns q, p that fit an energy rule, and H learns a landscape that
+fits how q, p actually move — both at once.</p></div>
+
+<div class="qa"><div class="q">How do I compute ‖Δq_net − ∂H/∂p‖² in code?</div>
+<p>H is a small MLP that outputs <b>one number</b>. Get ∂H/∂q and ∂H/∂p with autograd, with respect to the
+<i>inputs</i> q, p:</p>
+<pre class="calc">H = ham_head(q, p)                                   # [B]   (MLP 16 → 128 → 128 → 1, SiLU)
+
+dH_dq, dH_dp = torch.autograd.grad(
+    H.sum(), (q, p), create_graph=True)              # [B, 8] each
+
+dq_net, dp_net = f_core(z, a, h)                     # [B, 8] each
+
+L_ham = ((dq_net - dH_dp)**2).sum(-1).mean() \
+      + ((dp_net + dH_dq)**2).sum(-1).mean()
+
+# the same gradients are used in the update itself
+q_next = q + (1-alpha)*dq_net + alpha*dH_dp
+p_next = p + (1-alpha)*dp_net - alpha*dH_dq + G(z, a, h)*a</pre>
+<ul>
+  <li><b>H.sum()</b>: each sample's H depends only on its own q, p, so one call gives every sample's gradient.</li>
+  <li><b>create_graph=True</b>: dH_dp is itself a function of H's weights and the encoder; without it the loss cannot
+      train them.</li>
+</ul>
+<pre class="calc">check, spring: q = 1, p = 0  →  dH/dq = 1, dH/dp = 0
+network gives Δq_net = 0.2, Δp_net = −0.7
+L_ham = (0.2 − 0)² + (−0.7 + 1)² = 0.04 + 0.09 = 0.13</pre></div>
+
+<div class="qa"><div class="q">What is f_core?</div>
+<p>The <b>network path</b> of the q/p update: an ordinary MLP (the box f(q, p, c, a, h) in Figure 1).</p>
+<table>
+  <tr><th></th><th>What</th><th>Size</th></tr>
+  <tr><td>in</td><td>z = [q, p, c]</td><td>48</td></tr>
+  <tr><td>in</td><td>action a</td><td>dim(A), e.g. 6 for Cheetah</td></tr>
+  <tr><td>in</td><td>Mamba memory h</td><td>128</td></tr>
+  <tr><td>out</td><td>Δq_net, Δp_net</td><td>8 + 8</td></tr>
+</table>
+<p>The energy path only sees q, p, so it can only make frictionless motion. f_core sees c, a and h, so it can
+model friction, contact, delay and task context. Example, a cheetah foot landing (α = 0.5):</p>
+<pre class="calc">energy path:  −∂H/∂q = −0.10   (smooth swing)
+f_core:       Δp_net = −0.60   (sudden stop from contact)
+push G·a           = +0.05
+Δp = 0.5·(−0.60) + 0.5·(−0.10) + 0.05 = −0.30</pre>
+<p>L_ham pulls f_core toward the energy direction, but only softly — where the data needs something else, it can
+still differ.</p></div>
+
+<div class="qa"><div class="q">So f_core is the predictor of the world model?</div>
+<p>No — only one part of it. The predictor is the whole Latent Dynamics block:</p>
+<pre class="calc">predictor F(z_t, a_t, h_t) → z_(t+1)
+├── Mamba memory   h_t = Memory(z_t, a_t, h_(t-1))
+├── f_core         → Δq_net, Δp_net            free network path
+├── H head         → ∂H/∂q, ∂H/∂p (autograd)    energy path
+├── G head         → G·a                        action push on p
+├── f_c            → Δc                         update for c
+└── mixing:  q' = q + (1−α)Δq_net + α∂H/∂p
+             p' = p + (1−α)Δp_net − α∂H/∂q + G·a
+             c' = c + Δc</pre>
+<p>In LeWM the predictor is one transformer. Here f_core is the part that works like a plain predictor; H, G and the
+mixing rule add the physics shape. f_core outputs a <b>change</b> (Δ), not the next state.</p></div>
+
+<div class="qa"><div class="q">There is no actor, but there is a value head — is it still RL with a critic?</div>
+<p><b>Yes, the value head is a critic.</b> Only the actor trained by policy gradient is missing; CEM search does that job.</p>
+<ul>
+  <li><b>Trained like DreamerV3's critic:</b> λ-returns on replay sequences computed with an EMA copy of the value
+      head, encoded as twohot, cross-entropy loss, plus a "slow target" term.</li>
+  <li><b>Used inside CEM:</b> score = r̂₁ + γr̂₂ + … + γ⁵r̂₆ + γ⁶·V̄(ẑ₇) — rewards for the 6 imagined steps,
+      critic for everything after.</li>
+  <li><b>The "policy" is not an actor:</b> L_policy = ‖π(z) − a‖² is behavior cloning of the actions CEM already chose,
+      weight 0.1, used only as CEM's starting guess.</li>
+</ul>
+<table>
+  <tr><th></th><th>Reward</th><th>Critic</th><th>Actor</th><th>Who picks the action</th></tr>
+  <tr><td>DreamerV3</td><td>✅</td><td>✅</td><td>✅ policy gradient</td><td>actor</td></tr>
+  <tr><td>TD-MPC2</td><td>✅</td><td>✅ Q</td><td>✅ prior</td><td>planner (MPPI)</td></tr>
+  <tr><td><b>HaM-World</b></td><td>✅</td><td>✅ λ-return</td><td>❌ BC prior only</td><td><b>CEM</b></td></tr>
+  <tr><td>LeWM</td><td>❌</td><td>❌</td><td>❌</td><td>CEM, goal distance</td></tr>
+</table></div>
+
+<div class="qa"><div class="q">Without an actor, why keep the reward head and the critic?</div>
+<p>Reward and critic are <b>judges</b> ("what is good"); the actor is a <b>decision maker</b> ("what to do"). Without an
+actor, CEM still has to pick actions — and it can only compare plans if something scores them.</p>
+<table>
+  <tr><th>Part</th><th>Question</th></tr>
+  <tr><td>Reward head r̂(z, a)</td><td>how good is this one step?</td></tr>
+  <tr><td>Critic V(z)</td><td>how much total reward from here on?</td></tr>
+  <tr><td>Actor π(z)</td><td>which action? (replaced by CEM)</td></tr>
+</table>
+<pre class="calc">plan A: rewards 1, 1, 1  → end state V = 10   → score 13
+plan B: rewards 2, 2, 2  → end state V = 2    → score 8    (robot about to fall)
+CEM picks A.  Without the critic, B would win (6 > 3): the short look-ahead cannot see the fall.</pre>
+<p>The reward head covers the 6 imagined steps; the critic gives sight beyond the horizon. The cost of dropping the
+actor: search at every step (128 plans × 6 iterations) instead of one forward pass.</p></div>
+
+<div class="qa"><div class="q">What are the DeepMind Control Suite tasks?</div>
+<p>MuJoCo continuous-control tasks ("domain + task"). Actions are motor torques in [−1, 1]; reward is in [0, 1]
+per step; an episode is 1000 steps, so <b>max return = 1000</b>. HaM-World uses the state vector, not pixels.</p>
+<table>
+  <tr><th>Task</th><th>Goal</th><th>Action dim</th><th>State dim</th></tr>
+  <tr><td>Reacher Easy</td><td>fingertip onto a target</td><td>2</td><td>6</td></tr>
+  <tr><td>Finger Spin</td><td>keep a hinged spinner spinning fast</td><td>2</td><td>9</td></tr>
+  <tr><td>Cartpole Swingup</td><td>swing the pole up and balance it</td><td>1</td><td>5</td></tr>
+  <tr><td>Cheetah Run</td><td>run forward fast</td><td>6</td><td>17</td></tr>
+  <tr><td>Walker Run</td><td>run on two legs without falling</td><td>6</td><td>24</td></tr>
+  <tr><td>Hopper Hop</td><td>hop forward on one leg</td><td>4</td><td>15</td></tr>
+</table>
+<p>Good fit: these are physics systems with momentum (q/p), but also with contact and friction (why c and f_core
+are needed).</p></div>
+
+<div class="qa"><div class="q">Then why does LeWM not run these tasks?</div>
+<p>LeWM does run one — <b>Reacher</b>. It skips the rest because LeWM has no reward and no critic: it plans only by
+making the predicted final state match a <b>goal image</b>, cost = ‖ẑ_H − z_goal‖².</p>
+<table>
+  <tr><th>Task</th><th>One goal picture?</th><th>LeWM?</th></tr>
+  <tr><td>Reacher</td><td>yes: fingertip on target</td><td>✅</td></tr>
+  <tr><td>Cartpole Swingup</td><td>almost, but must also <i>stay</i> balanced</td><td>⚠️</td></tr>
+  <tr><td>Cheetah / Walker / Hopper</td><td>no: "run fast" has no end picture; speed per step is the score</td><td>❌</td></tr>
+  <tr><td>Finger Spin</td><td>no: the spinner looks the same at every angle</td><td>❌</td></tr>
+</table>
+<p>"Run fast for 1000 steps" can only be written as a <b>reward</b>, and needs long-horizon value (a critic).
+HaM-World's CEM score is rewards + value, so it can express it; LeWM's goal distance cannot. LeWM's other tasks
+(Push-T, Cube, Two-Room) are all short goal-reaching tasks, trained offline without reward.</p></div>
+
+</section>
+
+</body>
+</html>
