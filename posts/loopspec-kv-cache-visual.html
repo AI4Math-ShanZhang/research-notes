@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoopSpec KV Cache</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one reading column. Shared tick controls on top, then a timeline, then the classic grid and the LoopSpec grid stacked for direct comparison. */
+:root{
+  --bg:#f3f6f8; --panel:#ffffff; --ink:#17212b; --muted:#56636f; --line:#d3dce4;
+  --cache:#22857b; --cache-bg:#d7efeb;
+  --active:#c9730f; --active-bg:#fde6c2;
+  --spec:#6552c9; --spec-bg:#ebe7fb;
+  --prune:#c23d53; --prune-bg:#f8dbe0;
+  --prompt-bg:#e3e9ee; --classic:#3f6fb5;
+  --f-body:"Atkinson Hyperlegible", system-ui, sans-serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0f151b; --panel:#17202a; --ink:#e5ecf2; --muted:#9aa7b4; --line:#2a3743;
+  --cache:#4fc3b5; --cache-bg:#123a36; --active:#f3a443; --active-bg:#47310f;
+  --spec:#a99bf2; --spec-bg:#28224d; --prune:#f27a8d; --prune-bg:#481b24; --prompt-bg:#1f2a35; --classic:#7fa8e6;
+  color-scheme:dark }}
+:root[data-theme="dark"]{
+  --bg:#0f151b; --panel:#17202a; --ink:#e5ecf2; --muted:#9aa7b4; --line:#2a3743;
+  --cache:#4fc3b5; --cache-bg:#123a36; --active:#f3a443; --active-bg:#47310f;
+  --spec:#a99bf2; --spec-bg:#28224d; --prune:#f27a8d; --prune-bg:#481b24; --prompt-bg:#1f2a35; --classic:#7fa8e6;
+  color-scheme:dark }
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:16px;line-height:1.55}
+.wrap{max-width:920px;margin:0 auto;padding-block:28px 60px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:24px}
+h1{font-size:1.9rem;line-height:1.2;margin:0;text-wrap:balance}
+h2{font-size:1.2rem;margin:0;text-wrap:balance}
+p{margin:0}
+.lede{color:var(--muted);max-width:68ch;margin-top:8px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px}
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:0;padding:0;list-style:none;counter-reset:r}
+.rules li{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;counter-increment:r;min-width:0}
+.rules li::before{content:"Rule " counter(r);display:block;font-family:var(--f-mono);font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+.rules b{display:block;margin-bottom:4px}
+.sticky{position:sticky;top:env(safe-area-inset-top,0px);z-index:5}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;flex-wrap:wrap}
+.seg button{border:0;border-radius:0}
+button{font:inherit;font-size:.92rem;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
+button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--active);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+.tick{font-family:var(--f-mono);font-weight:600;font-size:1.05rem;min-width:11ch}
+input[type=range]{flex:1 1 160px;accent-color:var(--active)}
+.score{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.score div{border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-width:0}
+.score .lab{font-size:.8rem;color:var(--muted)}
+.score .num{font-family:var(--f-mono);font-size:1.5rem;font-weight:600;font-variant-numeric:tabular-nums}
+.score .c .num{color:var(--classic)} .score .l .num{color:var(--cache)}
+.out{font-size:.92rem;margin-top:4px;min-width:0}
+.out .spec{color:var(--spec);font-style:italic}
+.scroll{overflow-x:auto}
+/* timeline */
+.tl{display:grid;gap:3px;font-family:var(--f-mono);font-size:.7rem;min-width:690px}
+.tl .h{color:var(--muted);text-align:center;font-variant-numeric:tabular-nums}
+.tl .h.now{color:var(--active);font-weight:700}
+.tl .lab{color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:6px;display:flex;align-items:center}
+.tl .grp{grid-column:1/-1;font-family:var(--f-body);font-size:.85rem;font-weight:700;margin-top:8px}
+.tl .grp.c{color:var(--classic)} .tl .grp.l{color:var(--cache)}
+.b{height:22px;border-radius:3px;display:flex;align-items:center;justify-content:center;color:var(--ink)}
+.b.ok{background:var(--cache-bg);border:1px solid var(--cache)}
+.b.cl{background:color-mix(in srgb,var(--classic) 22%,var(--panel));border:1px solid var(--classic)}
+.b.pr{background:var(--prune-bg);border:1px solid var(--prune);color:var(--prune)}
+.b.fut{opacity:.22}
+.b.now{outline:2px solid var(--active);outline-offset:1px}
+.gap{height:22px}
+.gap.now{background:color-mix(in srgb,var(--active) 12%,transparent);border-radius:3px}
+/* grids */
+.gh{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;align-items:baseline}
+.gh .tag{font-family:var(--f-mono);font-size:.8rem;color:var(--muted)}
+.batch{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:.88rem;color:var(--muted)}
+.chip{font-family:var(--f-mono);font-size:.78rem;padding:2px 8px;border-radius:999px;background:var(--active-bg);color:var(--ink);border:1px solid var(--active)}
+.grid{display:grid;grid-template-columns:96px 118px repeat(5,minmax(92px,1fr));gap:5px;min-width:700px;font-family:var(--f-mono);font-size:.78rem;margin-top:12px}
+.rl{display:flex;align-items:center;color:var(--muted);font-size:.74rem;line-height:1.2}
+.cell{height:50px;border-radius:6px;border:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;line-height:1.2;position:relative}
+.cell small{font-size:.66rem;color:var(--muted)}
+.empty{background:transparent;border-style:dotted}
+.prompt{background:var(--prompt-bg)}
+.cached{background:var(--cache-bg);border-color:var(--cache)}
+.classic .cached{background:color-mix(in srgb,var(--classic) 18%,var(--panel));border-color:var(--classic)}
+.spec{background:var(--spec-bg);border:1.5px dashed var(--spec)}
+.active{background:var(--active-bg);border:2px solid var(--active);font-weight:600}
+.pruned{background:repeating-linear-gradient(135deg,var(--prune-bg) 0 6px,transparent 6px 12px);border:1.5px solid var(--prune);color:var(--prune);text-decoration:line-through}
+.read{outline:2.5px dashed var(--active);outline-offset:2px}
+.read::after{content:"read";position:absolute;top:-9px;right:4px;font-size:.6rem;background:var(--active);color:var(--bg);padding:0 4px;border-radius:3px}
+.below::after{content:"from below"}
+.io{height:auto;min-height:32px;border:0;padding:4px 2px}
+.word{font-family:var(--f-body);font-size:.9rem;font-weight:700;padding:3px 8px;border-radius:6px;border:1.5px solid var(--cache);background:var(--cache-bg);position:relative}
+.classic .word{border-color:var(--classic);background:color-mix(in srgb,var(--classic) 18%,var(--panel))}
+.word.spec{border:1.5px dashed var(--spec);background:var(--spec-bg)}
+.word.pruned{border-color:var(--prune)}
+.guess,.final{font-size:.72rem;color:var(--muted)}
+.ok{color:var(--cache);font-weight:600}.bad{color:var(--prune);font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:.82rem;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:22px;height:14px;border-radius:3px;display:inline-block;border:1px solid var(--line)}
+.notes{margin-top:12px;padding:12px 14px;border-radius:8px;background:var(--bg);border:1px solid var(--line)}
+.notes ul{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:5px;font-size:.93rem}
+.notes li{max-width:72ch}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.two .panel p+p{margin-top:8px}
+.two h2{margin-bottom:8px}
+.sum{border-left:4px solid var(--cache);padding:4px 0 4px 14px}
+@media (max-width:520px){h1{font-size:1.5rem}.score .num{font-size:1.2rem}}
+@media (prefers-reduced-motion:no-preference){.cell,.b{transition:background .25s,border-color .25s,opacity .25s}}
+</style>
+
+<main class="wrap">
+  <header>
+    <p style="margin:0 0 10px"><a href="../index.html" style="color:var(--muted)">← Research Notes</a> · <a href="https://arxiv.org/abs/2609.17184" style="color:var(--muted)">LoopSpec, arXiv:2609.17184</a></p>
+    <h1>Classic loop model vs LoopSpec</h1>
+    <p class="lede">Both models have 4 loops and write the same sentence: “The capital of France is <b>Paris and it is also the</b>”. Step through the ticks and watch both at the same time. One tick is one run of the shared block, and one run can process several words together in a batch.</p>
+  </header>
+
+  <ol class="rules">
+    <li><b>One KV cache per loop</b>All 4 loops use the same weights, but the hidden state differs in each loop. So each loop writes its own keys and values. In the grids, each loop is one row.</li>
+    <li><b>Loop r reads only row r</b>A word at loop r reads the loop‑r KV of all earlier words, plus its own loop r−1 result from the cell below.</li>
+    <li><b>Prompt KV comes from prefill</b>Before decoding, all prompt words run loop 1 together, then loop 2 together, and so on. That is 4 runs, and it fills all 4 rows for the prompt.</li>
+    <li><b>Classic waits, LoopSpec guesses</b>Classic starts the next word only after loop 4. LoopSpec starts it right after loop 1, using a guess, and checks the guess at loop 4.</li>
+  </ol>
+
+  <section class="panel sticky" aria-label="Controls">
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Case">
+        <button id="sc-right" aria-pressed="true">Case A: LoopSpec guesses all right</button>
+        <button id="sc-wrong" aria-pressed="false">Case B: first guess wrong</button>
+      </div>
+    </div>
+    <div class="controls" style="margin-top:10px">
+      <button id="prev" aria-label="Previous tick">◀ Prev</button>
+      <button id="next" aria-label="Next tick">Next ▶</button>
+      <button id="play">Play</button>
+      <span class="tick" id="tick">Tick 0</span>
+      <input type="range" id="slider" min="0" max="20" value="0" aria-label="Tick">
+    </div>
+    <div class="score">
+      <div class="c"><div class="lab">Classic: new words finished</div><div class="num" id="numC">0</div><div class="out" id="outC"></div></div>
+      <div class="l"><div class="lab">LoopSpec: new words finished</div><div class="num" id="numL">0</div><div class="out" id="outL"></div></div>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Timeline">
+    <h2>Timeline: which word runs which loop at each tick</h2>
+    <p class="lede" style="margin-top:4px">Each box is one loop of one word, and the number in it is the loop. Faded boxes are still in the future. In LoopSpec, several words run in the same tick, so the boxes overlap in time.</p>
+    <div class="scroll" style="margin-top:10px"><div class="tl" id="tl"></div></div>
+  </section>
+
+  <section class="panel classic" aria-label="Classic loop model">
+    <div class="gh"><h2 style="color:var(--classic)">Classic loop transformer</h2><span class="tag" id="tagC"></span></div>
+    <div class="batch" id="batchC"></div>
+    <div class="scroll"><div class="grid" id="gridC"></div></div>
+    <div class="notes"><ul id="notesC"></ul></div>
+  </section>
+
+  <section class="panel" aria-label="LoopSpec">
+    <div class="gh"><h2 style="color:var(--cache)">LoopSpec</h2><span class="tag" id="tagL"></span></div>
+    <div class="batch" id="batchL"></div>
+    <div class="scroll"><div class="grid" id="gridL"></div></div>
+    <div class="notes"><ul id="notesL"></ul></div>
+  </section>
+
+  <div class="legend">
+    <span><i class="sw prompt"></i>prompt KV (prefill)</span>
+    <span><i class="sw" style="background:color-mix(in srgb,var(--classic) 18%,var(--panel));border-color:var(--classic)"></i>KV, classic</span>
+    <span><i class="sw cached"></i>KV of a real word, LoopSpec</span>
+    <span><i class="sw spec"></i>KV built on a guess</span>
+    <span><i class="sw active"></i>computing this tick</span>
+    <span><i class="sw pruned"></i>deleted (pruned)</span>
+    <span><i class="sw" style="outline:2px dashed var(--active);outline-offset:1px"></i>read by a computing cell</span>
+  </div>
+
+  <section class="two">
+    <div class="panel">
+      <h2>Where the speedup comes from</h2>
+      <p>Classic: in each tick the block processes only <b>one</b> word, so 5 words × 4 loops = 20 ticks.</p>
+      <p>LoopSpec: in each tick the block processes up to <b>4</b> words at different loops, in one batch. Decoding is limited by memory speed, so a batch of 4 costs about the same time as 1. If the guesses are right, one word finishes every tick.</p>
+    </div>
+    <div class="panel">
+      <h2>Why the output is still the same</h2>
+      <p>A guess-based column only becomes real when the word before it reaches loop 4 and accepts the guess, using the normal p/q rule. Then its input word is correct, so its KV is exactly what the classic model would write.</p>
+      <p>If the guess is rejected, its KV was computed for the wrong word, so it is deleted (Case B).</p>
+    </div>
+  </section>
+
+  <p class="sum"><b>Summary.</b> Both models keep one KV row per loop, and a word at loop r reads row r of earlier words. The classic model starts the next word only after loop 4, so it needs 4 ticks per word (20 ticks for 5 words). LoopSpec starts the next word from a loop‑1 guess, so up to 4 words run together in one batch. With good guesses, 5 words take 8 ticks. A wrong guess deletes the columns built on it, which costs some ticks (11 in Case B), but it is never slower than classic.</p>
+</main>
+
+<script>
+const R = 4, NS = 5;
+const SCEN = {
+  right: { Paris:['and','and'], and:['it','it'], it:['is','is'], is:['also','also'], also:['the','the'] },
+  wrong: { Paris:['the','and'], the:['city','city'], city:['of','of'], of:['a','a'], and:['it','it'], it:['is','is'], is:['also','also'], also:['the','the'] }
+};
+const q = s => '“' + s + '”';
+const copy = o => JSON.parse(JSON.stringify(o));
+
+function makeMk(start){
+  let uid = start;
+  return (word, ok, parent) => ({ id:uid++, word, cells:Array(R).fill(null), depth:0, status: ok ? 'ok' : 'spec', parent, guess:null, guessOk:null, final:null });
+}
+
+function simulateClassic(plan){
+  const mk = makeMk(1000);
+  const slots = Array(NS).fill(null);
+  slots[0] = mk('Paris', true, null);
+  const committed = [];
+  let pending = null;
+  const snaps = [{ slots: copy(slots), committed: [], events: ['Start. Prompt KV is ready from prefill. ' + q('Paris') + ' must now go through loops 1 to 4.'], batch: [] }];
+  for (let T = 1; T < 60; T++){
+    if (pending){ slots[pending.slot] = pending.col; pending = null; }
+    const i = slots.findIndex(c => c && c.depth < R);
+    if (i < 0) break;
+    const c = slots[i], ev = [];
+    c.cells[c.depth] = T; c.depth++;
+    if (c.depth < R){
+      ev.push(q(c.word) + ' runs loop ' + c.depth + '. The next word is still unknown, so nothing else can start.');
+    } else {
+      const f = plan[c.word][1]; c.final = f; committed.push(f);
+      ev.push(q(c.word) + ' finished loop 4. The next word is ' + q(f) + '. Only now can ' + q(f) + ' start.');
+      if (i + 1 < NS) pending = { slot:i + 1, col: mk(f, true, c.id) };
+    }
+    snaps.push({ slots: copy(slots), committed: committed.slice(), events: ev, batch: [{ word:c.word, loop:c.depth }] });
+  }
+  return snaps;
+}
+
+function simulateLoopSpec(plan){
+  const mk = makeMk(0);
+  let slots = Array(NS).fill(null);
+  slots[0] = mk('Paris', true, null);
+  let pending = [];
+  const committed = [];
+  const snaps = [{ slots: copy(slots), committed: [], events: ['Start. Prompt KV is ready from prefill. ' + q('Paris') + ' must now go through loops 1 to 4.'], batch: [] }];
+  for (let T = 1; T < 60; T++){
+    for (let i = 0; i < NS; i++) if (slots[i] && slots[i].status === 'pruned') slots[i] = null;
+    for (const p of pending) slots[p.slot] = p.col;
+    pending = [];
+    const active = [];
+    slots.forEach((c, i) => { if (c && c.depth < R) active.push([c, i]); });
+    if (!active.length) break;
+    const ev = [], batch = [];
+    for (const [c, i] of active){ c.cells[c.depth] = T; c.depth++; batch.push({ word:c.word, loop:c.depth }); }
+    for (const [c, i] of active){
+      if (c.status === 'pruned') continue;
+      if (c.depth === 1){
+        const g = plan[c.word][0]; c.guess = g;
+        if (i + 1 < NS){
+          pending.push({ slot:i + 1, col: mk(g, false, c.id) });
+          ev.push(q(c.word) + ' finished loop 1 and guesses the next word: ' + q(g) + '. The word ' + q(g) + ' starts loop 1 next tick (not checked yet).');
+        } else {
+          ev.push(q(c.word) + ' finished loop 1 and guesses ' + q(g) + ' (outside this picture).');
+        }
+      }
+      if (c.depth === R){
+        const f = plan[c.word][1]; c.final = f; c.guessOk = (f === c.guess);
+        committed.push(f);
+        if (c.guessOk){
+          const ch = slots[i + 1];
+          if (ch && ch.parent === c.id) ch.status = 'ok';
+          ev.push(q(c.word) + ' reached loop 4: the next word is ' + q(f) + '. The guess was ' + q(c.guess) + ' ✓ accepted. Column ' + q(f) + ' becomes real' + (ch ? ' and already has ' + ch.depth + ' loop' + (ch.depth === 1 ? '' : 's') + ' done.' : '.'));
+        } else {
+          const gone = [];
+          for (let j = i + 1; j < NS; j++) if (slots[j]){ slots[j].status = 'pruned'; gone.push(q(slots[j].word)); }
+          pending = pending.filter(p => p.slot <= i);
+          pending.push({ slot:i + 1, col: mk(f, true, c.id) });
+          ev.push(q(c.word) + ' reached loop 4: the next word is ' + q(f) + ', but the guess was ' + q(c.guess) + ' ✗ rejected.');
+          ev.push('Prune: delete columns ' + gone.join(', ') + ' and free their KV. They were built on the wrong word.');
+          ev.push('Keep ' + q(f) + ' (sampled from the leftover). A new column ' + q(f) + ' starts from loop 1 next tick.');
+        }
+      }
+    }
+    snaps.push({ slots: copy(slots), committed: committed.slice(), events: ev, batch });
+  }
+  return snaps;
+}
+
+function history(snaps){
+  const m = new Map();
+  snaps.forEach(S => S.slots.forEach(c => { if (c) m.set(c.id, { word:c.word, cells:c.cells.slice(), status:c.status }); }));
+  return [...m.values()].filter(h => h.cells[0] != null).sort((a, b) => a.cells[0] - b.cells[0]);
+}
+
+const DATA = {};
+for (const k of ['right', 'wrong']){
+  const C = simulateClassic(SCEN[k]), L = simulateLoopSpec(SCEN[k]);
+  DATA[k] = { C, L, hC: history(C), hL: history(L), max: Math.max(C.length, L.length) - 1 };
+}
+let scen = 'right', T = 0, timer = null;
+const $ = id => document.getElementById(id);
+
+function renderGrid(el, S, t){
+  const slots = S.slots;
+  const read = new Set(), below = new Set(), readNotes = [];
+  slots.forEach((c, s) => {
+    if (!c || c.status === 'pruned') return;
+    c.cells.forEach((tk, r) => {
+      if (tk !== t) return;
+      read.add('p-' + r);
+      const names = ['the prompt'];
+      for (let k = 0; k < s; k++) if (slots[k] && slots[k].status !== 'pruned'){ read.add(k + '-' + r); names.push(q(slots[k].word)); }
+      if (r > 0) below.add(s + '-' + (r - 1)); else below.add('in-' + s);
+      readNotes.push(q(c.word) + ' at loop ' + (r + 1) + ' reads the loop-' + (r + 1) + ' KV of ' + names.join(', ') + (r > 0 ? ', plus its own loop-' + r + ' result from below.' : ', starting from the embedding of ' + q(c.word) + '.'));
+    });
+  });
+  const rl = x => '<div class="rl">' + x + '</div>';
+  let h = rl('loop 4 says') + '<div class="cell io"></div>';
+  for (let s = 0; s < NS; s++){ const c = slots[s]; h += '<div class="cell io final">' + (c && c.final && c.status !== 'pruned' ? 'next = ' + q(c.final) : '') + '</div>'; }
+  for (let r = R - 1; r >= 0; r--){
+    h += rl('loop ' + (r + 1) + ' KV') + '<div class="cell prompt' + (read.has('p-' + r) ? ' read' : '') + '">KV<small>prompt</small></div>';
+    for (let s = 0; s < NS; s++){
+      const c = slots[s], key = s + '-' + r;
+      let cls = 'empty', txt = '';
+      if (c && c.cells[r] != null){
+        if (c.status === 'pruned'){ cls = 'pruned'; txt = 'KV<small>deleted</small>'; }
+        else if (c.cells[r] === t){ cls = 'active'; txt = 'computing<small>loop ' + (r + 1) + '</small>'; }
+        else if (c.status === 'ok'){ cls = 'cached'; txt = 'KV<small>tick ' + c.cells[r] + '</small>'; }
+        else { cls = 'spec'; txt = 'KV<small>on a guess</small>'; }
+      }
+      if (read.has(key)) cls += ' read';
+      if (below.has(key)) cls += ' read below';
+      h += '<div class="cell ' + cls + '">' + txt + '</div>';
+    }
+  }
+  const hasGuess = slots.some(c => c && c.guess);
+  if (hasGuess || el.id === 'gridL'){
+    h += rl('loop 1 guessed') + '<div class="cell io"></div>';
+    for (let s = 0; s < NS; s++){
+      const c = slots[s]; let x = '';
+      if (c && c.guess && c.status !== 'pruned') x = q(c.guess) + (c.guessOk === true ? ' <span class="ok">✓</span>' : c.guessOk === false ? ' <span class="bad">✗</span>' : ' ?');
+      h += '<div class="cell io guess">' + x + '</div>';
+    }
+  }
+  h += rl('input word') + '<div class="cell io"><span class="word" style="font-size:.76rem">The capital of France is</span></div>';
+  for (let s = 0; s < NS; s++){
+    const c = slots[s]; let x = '';
+    if (c) x = '<span class="word ' + (c.status === 'ok' ? '' : c.status) + (below.has('in-' + s) ? ' read' : '') + '">' + c.word + '</span>';
+    h += '<div class="cell io">' + x + '</div>';
+  }
+  el.innerHTML = h;
+  return readNotes;
+}
+
+function renderTimeline(){
+  const D = DATA[scen], N = D.max;
+  let h = '';
+  const cols = '74px repeat(' + N + ', minmax(26px,1fr))';
+  h += '<div class="h"></div>';
+  for (let t = 1; t <= N; t++) h += '<div class="h' + (t === T ? ' now' : '') + '">' + t + '</div>';
+  const block = (hist, kind) => {
+    for (const w of hist){
+      const pr = w.status === 'pruned';
+      h += '<div class="lab">' + w.word + (pr ? ' ✗' : '') + '</div>';
+      for (let t = 1; t <= N; t++){
+        const r = w.cells.indexOf(t);
+        if (r < 0){ h += '<div class="gap' + (t === T ? ' now' : '') + '"></div>'; continue; }
+        const cls = pr ? 'pr' : (kind === 'c' ? 'cl' : 'ok');
+        h += '<div class="b ' + cls + (t > T ? ' fut' : '') + (t === T ? ' now' : '') + '">' + (r + 1) + '</div>';
+      }
+    }
+  };
+  h += '<div class="grp c">Classic loop transformer: one word at a time, ' + (D.C.length - 1) + ' ticks</div>';
+  block(D.hC, 'c');
+  h += '<div class="grp l">LoopSpec: words overlap, ' + (D.L.length - 1) + ' ticks' + (scen === 'wrong' ? ' (red = deleted guess work)' : '') + '</div>';
+  block(D.hL, 'l');
+  const tl = $('tl'); tl.style.gridTemplateColumns = cols; tl.innerHTML = h;
+}
+
+function side(snaps, key){
+  const last = snaps.length - 1, t = Math.min(T, last), S = snaps[t];
+  const notes = renderGrid($('grid' + key), S, T);
+  $('tag' + key).textContent = T > last ? 'finished at tick ' + last : 'tick ' + T;
+  $('batch' + key).innerHTML = T > last ? 'Done. All 5 words are finished.'
+    : (S.batch.length ? 'Batch this tick (' + S.batch.length + ' word' + (S.batch.length > 1 ? 's' : '') + '): ' + S.batch.map(b => '<span class="chip">' + b.word + ' · loop ' + b.loop + '</span>').join(' ') : 'No computation yet.');
+  const items = T > last ? ['Finished all 5 words at tick ' + last + '.'] : S.events.concat(notes);
+  $('notes' + key).innerHTML = items.map(x => '<li>' + x + '</li>').join('');
+  $('num' + key).textContent = S.committed.length;
+  const spec = S.slots.filter(c => c && c.status === 'spec').map(c => c.word);
+  $('out' + key).innerHTML = '…is Paris ' + S.committed.join(' ') + (spec.length && T <= last ? ' <span class="spec">[' + spec.join(' ') + ' guesses]</span>' : '');
+}
+
+function render(){
+  const D = DATA[scen];
+  $('slider').max = D.max; $('slider').value = T;
+  $('tick').textContent = 'Tick ' + T + ' / ' + D.max;
+  $('prev').disabled = T === 0; $('next').disabled = T === D.max;
+  side(D.C, 'C'); side(D.L, 'L'); renderTimeline();
+}
+function setScen(s){
+  scen = s; T = 0; stop();
+  $('sc-right').setAttribute('aria-pressed', s === 'right');
+  $('sc-wrong').setAttribute('aria-pressed', s === 'wrong');
+  render();
+}
+function stop(){ if (timer){ clearInterval(timer); timer = null; } $('play').textContent = 'Play'; }
+function step(d){ const m = DATA[scen].max; T = Math.max(0, Math.min(m, T + d)); render(); if (T === m) stop(); }
+$('sc-right').onclick = () => setScen('right');
+$('sc-wrong').onclick = () => setScen('wrong');
+$('prev').onclick = () => { stop(); step(-1); };
+$('next').onclick = () => { stop(); step(1); };
+$('slider').oninput = e => { stop(); T = +e.target.value; render(); };
+$('play').onclick = () => {
+  if (timer){ stop(); return; }
+  if (T === DATA[scen].max) T = 0;
+  $('play').textContent = 'Pause';
+  timer = setInterval(() => step(1), 1400);
+};
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'ArrowRight'){ stop(); step(1); }
+  if (e.key === 'ArrowLeft'){ stop(); step(-1); }
+});
+render();
+</script>
