@@ -153,6 +153,11 @@ const BLOG = {
       ],
       papers: [
         {
+          name:    "Decoding Looped Transformers Better for (Almost) Free",
+          link:    "https://arxiv.org/abs/2610.02185",
+          summary: "Liu, Zheng et al. (Apple). LoopCD is a training-free contrastive decoding method for looped models: it treats the first loop as a weak reference and pushes the final prediction further along the change, guided = final + ω(final − loop 1), either in logits (one extra output pass) or in hidden states before the output layers (no extra cost). The gain comes mostly from close top-2 decisions (e.g. Ouro-2.6B-Thinking AIME 2024 pass@1 61.9% → 73.3%, Huginn HumanEval 22.6% → 31.7%), and with half the loops it matches the full-depth model while cutting forward FLOPs by 22.5–48.2%.",
+        },
+        {
           name:    "LoopSpec: Pipelined Self-Speculative Decoding for Looped Transformers",
           link:    "https://arxiv.org/abs/2609.17184",
           summary: "Cho, Cui, Kim, Han & Han (SNU / KAIST). Training-free, lossless speedup for looped models: read a draft token after an early loop d1, immediately start the next token in the same batch while the current one keeps looping, and verify the draft at the final loop with speculative-sampling rejection; a gated backup draft from a deeper loop d2 (sampled from the residual p_d2 ⊖ p_d1) avoids restarting on rejection. Proves the restart rate depends only on d2 and derives optimal depths from a power-law TV decay ((1.26, 8.85) predicted vs (2, 8) measured). Up to 6.83× on Raven (R=32) and ~3× on Ouro (R=4), beating the trained DFlash drafter by up to 1.7×.",
