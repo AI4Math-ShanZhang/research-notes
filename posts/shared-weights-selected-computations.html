@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Shared Weights, Selected Computations — Research Notes</title>
+<link rel="stylesheet" href="../assets/blog.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad:true, theme:'neutral' });</script>
+<style>
+  .sym{ background:#fff; border:1px solid #dfe6ee; border-radius:8px; padding:.6rem .9rem; margin:.6rem 0; }
+  .sym b{ color:#3D5A9B; }
+  .eq{ background:#1f2933; color:#e6edf3; border-radius:8px; padding:.7rem 1rem; margin:1rem 0;
+       font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.95rem; white-space:pre; overflow-x:auto; }
+  .callout{ background:#fff; border-left:4px solid #4A8ED4; padding:.6rem 1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  .warn{ background:#fff; border-left:4px solid #F06B7F; padding:.6rem 1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  .step{ border-top:2px solid #e3e8ef; padding-top:.3rem; margin-top:1.8rem; }
+</style>
+</head>
+<body class="note-page">
+
+<p class="back"><a href="../index.html">&larr; Back to blog</a></p>
+
+<h1>Shared Weights, Selected Computations</h1>
+<p class="paper-meta">Paper: <em>Shared Weights, Selected Computations: How Looped Transformers Route
+What Each Loop Does</em> — Jiaju Wu, Yi Hu &amp; Muhan Zhang (Peking University),
+<a href="https://arxiv.org/abs/2609.39892">arXiv:2609.39892</a> (v1, Sep 2026).
+<a href="https://github.com/wjjpku/howloop">Code</a>. Read 2026-12-13.</p>
+
+<!-- ===== TL;DR ===== -->
+<section class="section" style="background:#eef7f1;border-left:5px solid #2EAF8E;">
+<h2 style="color:#1f7a5e;">✅ Three things to remember</h2>
+<ol>
+  <li><b>One loop is not one fixed step.</b> In a graph-walk task, the same looped model moves one node
+  in some loops, two nodes in others, and stays put once it has the answer.</li>
+  <li><b>The hidden state picks the computation.</b> Freeze the model. Put a small linear map
+  <code>J</code> in front of the next loop. One map makes the loop do one hop (99.6%), another makes the
+  same loop do two hops (98.2%).</li>
+  <li><b>Attention is how the choice is carried.</b> Copy only the attention pattern from a steered run
+  into an unsteered run, and much of the steering effect comes along.</li>
+</ol>
+<p style="margin-bottom:.6rem;"><b>The question behind the paper:</b> does every loop repeat the same
+computation? If not, what sends the shared weights to different operations?</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="section paper-summary">
+<h2>📄 Part 1 — Paper summary</h2>
+
+<h3>The symbols</h3>
+
+<div class="sym"><b>h_t</b> — the hidden state (all tokens) after loop <code>t</code>. This changes.</div>
+<div class="sym"><b>F</b> — the shared transformer block. Frozen in every experiment below.</div>
+<div class="sym"><b>J</b> — a small trainable linear map applied to <code>h_t</code> before the next loop.
+The controller.</div>
+<div class="sym"><b>A</b> (the paper writes &alpha;) — the attention pattern: <em>where</em> a head looks.</div>
+<div class="sym"><b>V</b> — the values: <em>what</em> is read from those places. Head output is <code>A &middot; V</code>.</div>
+<div class="sym"><b>hop</b> — one move along a graph edge. <b>loop</b> — one run of the block <code>F</code>.</div>
+
+<h3 class="step">1. Motivation</h3>
+
+<div class="eq">h_(t+1)  =  F( h_t )</div>
+
+<p>The weights of <code>F</code> are the same in every loop. But <code>h_t</code> is different each time.
+So sharing weights does not tell us what each loop actually does. And when only the final answer is
+supervised, nothing forces the model to take any particular path to get there.</p>
+
+<h3 class="step">2. Different loops do different things</h3>
+
+<p>The task is a graph walk: each node has one next node, and the model must report where you are after
+8 hops from a start node. The model is a two-layer block looped 8 times (D8L8) or 6 times (D8L6).
+Only the final answer gets a loss.</p>
+
+<div class="mermaid">
+flowchart LR
+  A((A)) --> B((B)) --> C((C)) --> D((D)) --> E((E))
+</div>
+
+<p>The authors decode the prediction after every loop and see three behaviours.</p>
+
+<table>
+  <thead><tr><th>Behaviour</th><th>Example</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td>Stay (zero hop)</td><td>B &rarr; B</td><td>Hold the current node</td></tr>
+    <tr><td>One hop</td><td>B &rarr; C</td><td>Move one edge</td></tr>
+    <tr><td>Two hops</td><td>B &rarr; D</td><td>Move two edges</td></tr>
+  </tbody>
+</table>
+
+<ul>
+  <li>One D8L8 seed moves mostly one node per loop. Another moves mostly two.</li>
+  <li>D8L6 must fit 8 hops into 6 loops, so its speed is uneven.</li>
+  <li>All of them settle on the final answer and stay there if you run extra loops.</li>
+</ul>
+
+<p><b>Takeaway.</b> One loop does not equal one fixed operation.</p>
+
+<h3 class="step">3. State steering — controlling what the loop does</h3>
+
+<div class="eq">normal   :  h_(t+1) = F(    h_t  )
+steered  :  h_(t+1) = F( J( h_t ) )</div>
+
+<div class="mermaid">
+flowchart LR
+  H[Same hidden state h6<br/>currently at node u] --> J1[Controller J_one]
+  H --> J2[Controller J_two]
+  J1 --> F1[Frozen block F]
+  J2 --> F2[Frozen block F]
+  F1 --> T1[one hop from u]
+  F2 --> T2[two hops from u]
+</div>
+
+<p>Two controllers with the same shape are trained with different targets. Only the controllers are
+trained. Both runs use the same frozen block and one extra loop. Tested on graphs never seen in training:</p>
+
+<table>
+  <thead><tr><th>Setting</th><th>Target</th><th>Accuracy</th></tr></thead>
+  <tbody>
+    <tr><td>No controller</td><td>One hop</td><td>48.2%</td></tr>
+    <tr><td>One-hop controller</td><td>One hop</td><td><b>99.6%</b></td></tr>
+    <tr><td>Two-hop controller</td><td>Two hops</td><td><b>98.2%</b></td></tr>
+  </tbody>
+</table>
+
+<div class="callout"><b>Why J cannot be doing the work itself.</b> <code>J</code> is a diagonal term plus
+a rank-48 term plus a bias, and it acts on each token alone. It cannot move information between graph
+nodes. Looking up the next node must be done by the frozen block.</div>
+
+<p><b>Reusing the controllers.</b> They were trained for one loop only, but they work a bit longer:</p>
+<ul>
+  <li>One-hop then one-hop reaches the two-hop target 93.6% of the time.</li>
+  <li>One-hop then two-hop: 65.3%. Two-hop then one-hop: 74.5%. Order matters.</li>
+  <li>By the third call: 56.3% (one-hop) and 23.6% (two-hop). By the eighth mixed call: 10.1%.</li>
+</ul>
+
+<p><b>Takeaway.</b> Changing the state that enters the loop selects different abilities inside the same
+frozen block. But the control fades over many loops.</p>
+
+<h3 class="step">4. Activation patching — why steering works</h3>
+
+<div class="eq">head output  Z  =  softmax( Q K^T / sqrt(d) )  ·  V
+                     └────────────────────────┘
+                        attention pattern A</div>
+
+<table>
+  <thead><tr><th>Part</th><th>Job</th></tr></thead>
+  <tbody>
+    <tr><td>Attention pattern <code>A</code></td><td>Decides where to read from</td></tr>
+    <tr><td>Values <code>V</code></td><td>Hold what is read</td></tr>
+  </tbody>
+</table>
+
+<p>The test:</p>
+<ol>
+  <li>Run the unsteered model. Record <code>A_0</code> and <code>V_0</code>.</li>
+  <li>Run the steered model. Record <code>A_J</code> and <code>V_J</code>.</li>
+  <li>Put the attention pattern of one run into the other. Keep the receiving run's own values.</li>
+  <li>See how the answer changes.</li>
+</ol>
+
+<div class="mermaid">
+flowchart LR
+  S[Steered run] --> AJ[Attention pattern A_J]
+  U[Unsteered run] --> V0[Its own values V_0]
+  AJ --> P[Patched head: A_J · V_0]
+  V0 --> P
+  P --> M[Measure the change in the answer]
+</div>
+
+<table>
+  <thead><tr><th>Run</th><th>Attention</th><th>Values</th><th>One-hop accuracy (D8L6)</th></tr></thead>
+  <tbody>
+    <tr><td>Unsteered</td><td>A_0</td><td>V_0</td><td>39.2%</td></tr>
+    <tr><td>Steered</td><td>A_J</td><td>V_J</td><td>99.7%</td></tr>
+    <tr><td>Steered pattern &rarr; unsteered run</td><td>A_J</td><td>V_0</td><td><b>61.6%</b></td></tr>
+    <tr><td>Unsteered pattern &rarr; steered run</td><td>A_0</td><td>V_J</td><td><b>68.1%</b></td></tr>
+  </tbody>
+</table>
+
+<p>Two more tests point the same way.</p>
+<ul>
+  <li><b>Swap one-hop and two-hop patterns.</b> Putting two-hop patterns into the one-hop run lifts
+  two-hop answers from 0.1% to 65.9%. The reverse lifts one-hop answers from 0.5% to 78.5%.</li>
+  <li><b>A real language model.</b> On Ouro-2.6B with a "who holds the letter after N transfers" task,
+  steered patterns alone give 248/256 correct, against 251/256 with full steering and 0 unsteered.</li>
+</ul>
+
+<p><b>Takeaway.</b> Attention routing is a causal path for the choice. It is not the whole story: in
+the graph model the patch recovers only part of the effect, so other parts of the state matter too.</p>
+
+<h3 class="step">5. Does the controller learn a new algorithm?</h3>
+
+<p>Five pairs of D8L8 models are trained from the same start, with two kinds of loss.</p>
+<ul>
+  <li><b>Final-only:</b> loss on loop 8 only.</li>
+  <li><b>Stepwise:</b> extra losses at loops 1–7 that ask for exactly one hop per loop.</li>
+</ul>
+
+<table>
+  <thead><tr><th>Backbone training</th><th>One-hop steering</th><th>Two-hop steering</th></tr></thead>
+  <tbody>
+    <tr><td>Final-only</td><td>66.5%</td><td><b>50.5%</b></td></tr>
+    <tr><td>Stepwise</td><td><b>100%</b></td><td>13.2%</td></tr>
+  </tbody>
+</table>
+
+<p>The stepwise model only ever learned one-hop moves, so no controller can get two hops out of it.
+The final-only model was free to learn faster moves, and the controller can find them. The same holds on
+Ouro with an antonym task: 98.0% for final-only plus <code>J</code>, 7.8% for stepwise plus <code>J</code>.</p>
+
+<p><b>Takeaway.</b> The controller <em>selects</em> something the backbone already learned. It does not
+create a new algorithm.</p>
+
+<h3 class="step">6. Limitations</h3>
+<ul>
+  <li>The main evidence is on small synthetic tasks: ten-node graph walks, a two-layer block.</li>
+  <li>The controller <code>J</code> is trained from outside. The paper does not show that the model's
+  own hidden state makes the same choices in the same way during a normal run.</li>
+  <li>Attention patching recovers part of the effect in graphs (39.2% to 61.6%, not to 99.7%).</li>
+  <li>The backbones for the mechanism study were picked because they already showed both one-hop and
+  two-hop moves.</li>
+  <li>Control fades quickly when controllers are chained over many loops.</li>
+</ul>
+</section>
+
+<!-- ============================================================ -->
+<section class="section key-notes">
+<h2>🖊 Part 2 — My key notes</h2>
+
+<p><b>The link to my earlier hypothesis.</b> My idea was that a fixed global function can act as
+different local transformations, depending on the hidden state. This paper gives one concrete way that
+happens. The attention pattern at loop <code>t</code> is:</p>
+
+<div class="eq">A_t  =  softmax(  H_t · W_Q · W_K^T · H_t^T  /  sqrt(d)  )</div>
+
+<p><code>W_Q</code> and <code>W_K</code> never change. But <code>H_t</code> does, so <code>A_t</code> does,
+and so the flow of information does.</p>
+
+<div class="mermaid">
+flowchart LR
+  A[Hidden state changes] --> B[Attention pattern changes]
+  B --> C[Information is routed differently]
+  C --> D[A different operation is done]
+</div>
+
+<p><b>How the three papers fit together.</b></p>
+
+<table>
+  <thead><tr><th>Paper</th><th>Question</th><th>Main finding</th></tr></thead>
+  <tbody>
+    <tr><td><a href="loopmap-sfm-looped-feedforward.html">LoopMap</a></td>
+        <td>Why do more loops help?</td>
+        <td>Information moves about one hop per layer, so far-apart views need more passes.</td></tr>
+    <tr><td><a href="bvit-single-block-recurrence.html">bViT</a></td>
+        <td>How can shared weights hold different computations?</td>
+        <td>High-rank shared weights, with some paths used by only a few steps.</td></tr>
+    <tr><td>This paper</td>
+        <td>What decides which computation runs?</td>
+        <td>The hidden state, through attention routing.</td></tr>
+  </tbody>
+</table>
+
+<p><b>What makes this paper strong.</b> It is causal. bViT only observes that steps differ. Here the
+authors change the hidden state and the attention pattern by hand and watch the behaviour change, with
+the weights untouched.</p>
+
+<p><b>What is still open for me.</b></p>
+<ul>
+  <li>Nothing here is about effective rank or singular subspaces. Does <code>J</code> move the state
+  into a different subspace of <code>W_Q</code>, <code>W_K</code>? That would join this paper with
+  bViT's rank result.</li>
+  <li>The steering is done by an outside controller. I want to see the same routing switch in the
+  model's own, untouched trajectory.</li>
+  <li>Would this hold in LoopMap, where there is no discrete "hop" to decode and the input is added
+  back at every loop?</li>
+</ul>
+
+<p>See the <a href="../index.html">thoughts &amp; to-do box</a> of this category for the running list.</p>
+</section>
+
+<footer><a href="../index.html">&larr; Back to blog</a></footer>
+</body>
+</html>

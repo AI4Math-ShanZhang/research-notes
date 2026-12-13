@@ -66,6 +66,22 @@ const BLOG = {
       ],
       notes: [
         {
+          title:   "Shared Weights, Selected Computations — How a Loop Picks What It Does",
+          file:    "posts/shared-weights-selected-computations.html",
+          date:    "2026-12-13",
+          paper:   "Wu, Hu &amp; Zhang (Peking University) · arXiv:2609.39892",
+          tags:    ["looped TF", "mechanistic", "state steering", "activation patching", "attention routing", "graph walk"],
+          summary: "In a graph-walk task, a looped model moves one node in some loops, two in others, and stays once it has the answer, so one loop is not one fixed step. With the block frozen, a small token-wise linear map on the entering hidden state makes the same loop do one hop (99.6%) or two hops (98.2%). Copying only the attention pattern from a steered run carries much of the effect (39.2% to 61.6%), and the map can only select moves the backbone already learned (stepwise-trained models give 13.2% on two hops).",
+        },
+        {
+          title:   "bViT — Single-Block Recurrence in Vision Transformers",
+          file:    "posts/bvit-single-block-recurrence.html",
+          date:    "2026-12-13",
+          paper:   "Byra, Olszowiec, Stefanski, Gruszczynski &amp; Presta (Samsung AI Center Warsaw) · arXiv:2605.10661",
+          tags:    ["looped TF", "vision", "weight sharing", "pruning", "effective rank", "mechanistic", "empirical"],
+          summary: "One transformer block looped 12 times gets 0.779 on ImageNet-1K with 8.6M parameters, against 0.789 for ViT-B with 86.6M, but only when the model is wide: at width 384 it loses 10 points. Per-step pruning masks (Fig. 5) show a shared core plus weights used by only a few steps, and the shared FFN weights are high-rank (about 600 of 768) and break when the rank is cut (Figs. 6–7). The authors call this implicit depth multiplexing. My note adds a caution: part of the pruning pattern is forced by pruning each step on its own.",
+        },
+        {
           title:   "LoopMap — Structure-from-Motion by Looping a Feedforward Transformer",
           file:    "posts/loopmap-sfm-looped-feedforward.html",
           date:    "2026-12-12",
@@ -179,6 +195,16 @@ const BLOG = {
         },
       ],
       papers: [
+        {
+          name:    "Shared Weights, Selected Computations: How Looped Transformers Route What Each Loop Does",
+          link:    "https://arxiv.org/abs/2609.39892",
+          summary: "Wu, Hu &amp; Zhang (Peking University). Shows that a looped transformer does not repeat one fixed step: with the block frozen, a small linear map on the hidden state entering a loop makes the same weights do a one-hop move (99.6%) or a two-hop move (98.2%) on a graph-walk task. Activation patching shows attention patterns carry much of this choice, on the graph model and on Ouro-2.6B. The map only selects computations the backbone already learned, since changing the training supervision changes which moves can be steered.",
+        },
+        {
+          name:    "bViT: Investigating Single-Block Recurrence in Vision Transformers for Image Recognition",
+          link:    "https://arxiv.org/abs/2605.10661",
+          summary: "Byra et al. (Samsung AI Center Warsaw). Replaces the whole ViT stack with one block applied 12 times, trained from scratch: bViT-B reaches 0.779 on ImageNet-1K with 8.6M parameters against 0.789 for ViT-B with 86.6M, and the gap closes as width grows (10 points at 384, 0.3 at 1024). Tracking the same neurons, heads and per-step pruning masks across steps shows the shared block changes what it does as the hidden state changes, which the authors call implicit depth multiplexing; its shared FFN weights are high-rank and fragile to rank cuts.",
+        },
         {
           name:    "LoopMap — Structure-from-Motion by Looping a Feedforward Transformer",
           link:    "https://facebookresearch.github.io/loopmap/",
