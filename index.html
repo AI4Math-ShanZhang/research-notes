@@ -78,6 +78,29 @@
     </details>`;
   }
 
+  // ---- render the "my thoughts & to-do" block (shown above the notes) ----
+  function thoughtsHTML(t){
+    if(!t) return '';
+    const points = (t.points||[]).map(p => `<li>${p}</li>`).join('');
+    const todo = (t.todo||[]).map(r => `<tr>
+        <td class="chk">${r.done ? '&#9745;' : '&#9744;'}</td>
+        <td><b>${r.measure}</b></td><td>${r.asks||''}</td>
+      </tr>`).join('');
+    return `<details class="thoughts" open>
+      <summary>My thoughts &amp; to-do${t.date ? ` <span class="th-date">${t.date}</span>` : ''}</summary>
+      ${t.question ? `<p class="th-question">${t.question}</p>` : ''}
+      <h4>Thoughts</h4>
+      ${t.hypothesis ? `<p class="th-hyp"><b>Hypothesis.</b> ${t.hypothesis}</p>` : ''}
+      ${points ? `<ul>${points}</ul>` : ''}
+      <h4>To do</h4>
+      <table>
+        <thead><tr><th></th><th>Measure across loop iterations</th><th>Research question</th></tr></thead>
+        <tbody>${todo}</tbody>
+      </table>
+      ${t.testbed ? `<p class="th-testbed">${t.testbed}</p>` : ''}
+    </details>`;
+  }
+
   // ---- render all categories ----
   function render(active){
     const wrap = document.getElementById('categories');
@@ -86,6 +109,7 @@
       .map(c => `<section class="category" data-cat="${c.id}">
           <h2>${c.name} <span class="count">${c.notes.length}</span></h2>
           <p class="blurb">${c.blurb||''}</p>
+          ${thoughtsHTML(c.thoughts)}
           ${datasetsHTML(c.datasets)}
           ${reposHTML(c.repos)}
           ${c.notes.length ? c.notes.map(noteHTML).join('')

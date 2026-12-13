@@ -18,6 +18,25 @@ const BLOG = {
       id: "loop-transformer",
       name: "Loop Transformer",
       blurb: "Latent / looped reasoning, chain-of-thought, expressivity & complexity.",
+      thoughts: {
+        date:     "2026-12-12",
+        question: "Can a looped transformer use its evolving hidden state to dynamically select different computational subspaces within shared parameters, and so get functional specialisation across iterations without parameter specialisation?",
+        hypothesis: "A looped transformer shares its weights across iterations. But the latent state changes at every loop, so the same weights can act as a different effective transformation each time. The model may use different feature subspaces, and do a different kind of computation, at each iteration.",
+        points: [
+          "<b>Fixed parameters &nRightarrow; fixed local transformation.</b> The weights and the global function stay the same. The hidden state, the attention patterns, the active feature subspaces and the local (Jacobian) map can all change from loop to loop.",
+          "<b>Fixed weight rank &nRightarrow; fixed activation or Jacobian rank.</b> The rank of the weights does not fix the rank of what the model computes at a given state.",
+          "<b>Effective rank does not need to go up for accuracy to go up.</b> The model may keep about the same rank and rotate into different subspaces. It may also lower its rank as it turns uncertain information into one consistent reconstruction. These two cases should be told apart.",
+          "<b>The deeper question:</b> does looping help only because it gives more depth, or also because the changing state lets one shared network do different jobs at different iterations?",
+        ],
+        todo: [
+          { measure: "Effective rank of the latent state Z<sup>(k)</sup>",        asks: "Does representation diversity change during refinement?" },
+          { measure: "Effective rank of the attention matrices",                  asks: "Does information exchange become more concentrated or more spread out?" },
+          { measure: "Effective rank of the Jacobian of one loop",                asks: "Does the local computation of the model change?" },
+          { measure: "Similarity between feature subspaces of loop k and k+1",    asks: "Is the model using different feature directions at each loop?" },
+          { measure: "Reconstruction accuracy at each loop",                      asks: "Do these changes go together with better reconstruction?" },
+        ],
+        testbed: "Testbed: <a href=\"https://facebookresearch.github.io/loopmap/\" target=\"_blank\" rel=\"noopener\">LoopMap</a> (Structure-from-Motion by Looping a Feedforward Transformer). It loops a 24-layer aggregator up to 32 times with no loop counter as input, so any change across loops must come from the state itself. Weights and code are released.",
+      },
       repos: [
         {
           name:    "huskydoge/Awesome-Loop-Models",
