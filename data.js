@@ -66,6 +66,14 @@ const BLOG = {
       ],
       notes: [
         {
+          title:   "LoopMap — Structure-from-Motion by Looping a Feedforward Transformer",
+          file:    "posts/loopmap-sfm-looped-feedforward.html",
+          date:    "2026-12-12",
+          paper:   "Pan, Rota Bul&ograve;, Keetha, Zauss et al. (Meta Reality Labs · CMU) · project page",
+          tags:    ["looped TF", "3D reconstruction", "SfM", "test-time compute", "adaptive depth", "empirical"],
+          summary: "A feedforward 3D model has fixed depth, and pose information moves only about one hop per layer, so far-apart views fail. LoopMap runs the same 24-layer aggregator again on its own latent state, adds the image tokens back in at every loop, and stops when the state changes by less than 0.2. Trained with at most 4 loops and 128 views, it stays stable at 256 loops and 2,048 frames, and reaches 78.3 pose AUC@5 on TDX against 58.9 for the best feedforward model and 66.4 for the best classical pipeline.",
+        },
+        {
           title:   "LoopSpec — KV Cache per Loop, Classic vs Pipelined (interactive)",
           file:    "posts/loopspec-kv-cache-visual.html",
           date:    "2026-11-03",
@@ -171,6 +179,11 @@ const BLOG = {
         },
       ],
       papers: [
+        {
+          name:    "LoopMap — Structure-from-Motion by Looping a Feedforward Transformer",
+          link:    "https://facebookresearch.github.io/loopmap/",
+          summary: "Pan, Rota Bul&ograve;, Keetha et al. (Meta Reality Labs · CMU). Turns a pretrained feedforward 3D model (VGGT-&Omega;) into a looped one: the same aggregator refines its own latent state, with the image tokens added back at every loop, and it stops when the state stops changing. Training uses a random loop count from 1 to 4 with gradients through the last loop only. It reaches 78.3 pose AUC@5 on TDX (best feedforward 58.9, best classical 66.4), and a toy study shows why: trained transformers move pose information only about one hop per layer.",
+        },
         {
           name:    "Decoding Looped Transformers Better for (Almost) Free",
           link:    "https://arxiv.org/abs/2610.02185",

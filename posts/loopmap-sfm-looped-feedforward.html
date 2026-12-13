@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LoopMap — Structure-from-Motion by Looping a Feedforward Transformer — Research Notes</title>
+<link rel="stylesheet" href="../assets/blog.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad:true, theme:'neutral' });</script>
+<style>
+  .sym{ background:#fff; border:1px solid #dfe6ee; border-radius:8px; padding:.6rem .9rem; margin:.6rem 0; }
+  .sym b{ color:#3D5A9B; }
+  .eq{ background:#1f2933; color:#e6edf3; border-radius:8px; padding:.7rem 1rem; margin:1rem 0;
+       font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.95rem; white-space:pre; overflow-x:auto; }
+  .analogy{ background:#fff; border:1px solid #f0d9b5; border-radius:8px; padding:.7rem 1rem; margin:1rem 0; }
+  .callout{ background:#fff; border-left:4px solid #4A8ED4; padding:.6rem 1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  .warn{ background:#fff; border-left:4px solid #F06B7F; padding:.6rem 1rem; margin:1rem 0; border-radius:0 6px 6px 0; }
+  .step{ border-top:2px solid #e3e8ef; padding-top:.3rem; margin-top:1.8rem; }
+</style>
+</head>
+<body class="note-page">
+
+<p class="back"><a href="../index.html">&larr; Back to blog</a></p>
+
+<h1>LoopMap — Structure-from-Motion by Looping a Feedforward Transformer</h1>
+<p class="paper-meta">Paper: <em>Structure-from-Motion by Looping a Feedforward Transformer</em> —
+Pan, Rota Bul&ograve;, Keetha, Zauss, Zhang, Lopez-Antequera, Hedman, Kontschieder &amp; Sch&ouml;nberger
+(Meta Reality Labs &middot; CMU).
+<a href="https://facebookresearch.github.io/loopmap/">Project page</a> &middot;
+<a href="https://facebookresearch.github.io/loopmap/assets/loopmap.pdf">PDF</a>. Read 2026-12-12.</p>
+
+<!-- ===== TL;DR ===== -->
+<section class="section" style="background:#eef7f1;border-left:5px solid #2EAF8E;">
+<h2 style="color:#1f7a5e;">✅ Three things to remember</h2>
+<ol>
+  <li><b>A feedforward 3D model has a fixed depth, and that is its limit.</b> In a toy study, camera pose
+  information moves only about one hop per layer, where a hop is a step between two overlapping views.
+  Far-apart views need more depth than the model has.</li>
+  <li><b>LoopMap gets more depth by running the same aggregator again.</b> It feeds the model its own
+  latent state, and adds the original image tokens back in at every loop. No new weights. Hard scenes get
+  more loops, easy scenes get fewer.</li>
+  <li><b>The loop behaves like an optimizer that nobody hand-designed.</b> It stays stable at 256 loops
+  after training on at most 4, and it recovers from a noisy state in 2–5 loops.</li>
+</ol>
+<p style="margin-bottom:.6rem;"><b>Headline:</b> pose AUC@5 on TDX is 78.3, against 58.9 for the best
+feedforward baseline and 66.4 for the best classical pipeline. It was trained on at most 128 views and
+stays accurate at 2,048.</p>
+</section>
+
+<!-- ============================================================ -->
+<section class="section paper-summary">
+<h2>📄 Part 1 — Paper summary</h2>
+
+<h3>The symbols</h3>
+
+<div class="eq">Z(k)  =  G( Wx · X  +  Wz · Z(k-1)  +  b )</div>
+
+<div class="sym"><b>X</b> — the image tokens from the encoder.<br>
+Computed once. Never changes. This is the evidence.</div>
+
+<div class="sym"><b>Z(k)</b> — the latent scene state after loop <code>k</code>.<br>
+The model's current understanding of the scene. This is the only thing that changes.</div>
+
+<div class="sym"><b>G</b> — the multi-view aggregator. 24 layers. Same weights in every loop.</div>
+
+<div class="sym"><b>Wx, Wz, b</b> — the fusion. One small linear layer per token.<br>
+It starts at <code>Wx = identity</code>, <code>Wz = 0</code>, <code>b = 0</code>. So before any training,
+every loop gives exactly the old feedforward model.</div>
+
+<div class="sym"><b>K</b> — how many loops are run. <b>K = 1 is the plain feedforward model.</b></div>
+
+<div class="sym"><b>delta_k</b> — how much <code>Z</code> moved between loop <code>k-1</code> and loop
+<code>k</code>. Used only to decide when to stop.</div>
+
+<h3 class="step">1. Background: three ways to do SfM</h3>
+
+<p>Structure from Motion (SfM) takes many 2D photos and recovers two things: the <b>camera poses</b>
+(where each camera was and where it looked) and the <b>scene geometry</b> (the 3D shape).</p>
+
+<table>
+  <thead><tr><th></th><th>Classical SfM</th><th>Feedforward model</th><th>LoopMap</th></tr></thead>
+  <tbody>
+    <tr><td><b>Example</b></td><td>COLMAP</td><td>VGGT-&Omega;</td><td>LoopMap</td></tr>
+    <tr><td><b>Method</b></td><td>Hand-built geometric optimization</td><td>One learned prediction</td><td>Learned refinement, repeated</td></tr>
+    <tr><td><b>Compute</b></td><td>Many iterations</td><td>One pass, fixed</td><td>2 to 32 loops, chosen per input</td></tr>
+    <tr><td><b>Can fix its own errors</b></td><td>Yes</td><td>No</td><td>Yes</td></tr>
+  </tbody>
+</table>
+
+<p>Classical SfM keeps correcting until it converges, but it has many stages that need expert tuning.
+A feedforward model is simple and fast, but it gets one shot. LoopMap keeps the single network and adds
+the "keep correcting" part.</p>
+
+<h3 class="step">2. Why feedforward models struggle</h3>
+
+<p>Take five photos where only neighbours overlap.</p>
+
+<div class="mermaid">
+flowchart LR
+  A[Image A] --- B[Image B] --- C[Image C] --- D[Image D] --- E[Image E]
+</div>
+
+<p>A and E share nothing. To place E relative to A, the information must travel through B, C and D.
+The number of such steps from the reference view to the farthest view is the <b>view-graph radius</b>.</p>
+
+<p>The authors train small models on synthetic rings of views and measure how far they can pose.</p>
+
+<table>
+  <thead><tr><th>Global-attention layers</th><th>2</th><th>4</th><th>8</th><th>16</th></tr></thead>
+  <tbody><tr><td><b>Hops posed correctly</b></td><td>1</td><td>3</td><td>7</td><td>12</td></tr></tbody>
+</table>
+
+<p>At most one hop per layer. Looping the 4-layer model adds about 2.4 hops per loop, and it poses rings
+twice as large as the ones it trained on.</p>
+
+<div class="callout">So the difficulty is not only <em>how many</em> images there are. It is <em>how they
+are connected</em>. A long chain is hard. A dense cluster is easy.</div>
+
+<h3 class="step">3. How LoopMap works</h3>
+
+<div class="mermaid">
+flowchart LR
+  I[Input images] --> E[Image encoder]
+  E --> X[Image tokens X<br/>fixed]
+  X --> F[Fusion]
+  F --> G[Shared aggregator G<br/>24 layers]
+  G --> Z[Latent state Z]
+  Z --> S{Changed<br/>less than 0.2?}
+  S -- no --> F
+  S -- yes --> H[Heads: cameras + depth]
+</div>
+
+<ol>
+  <li>Encode the images once to get <code>X</code>.</li>
+  <li>Loop 1: <code>Z(1) = G(X)</code>. This is the old feedforward model.</li>
+  <li>Loop k: mix <code>X</code> with <code>Z(k-1)</code>, then run <code>G</code> again.</li>
+  <li>Stop when <code>Z</code> stops changing. Decode cameras and depth only then.</li>
+</ol>
+
+<p>Putting <code>X</code> back in at every loop is the key design choice. If you feed only <code>Z</code>,
+errors pile up: accuracy falls to 20–43 AUC@5 at 32 loops. With <code>X</code> as an anchor it holds at 67.7.</p>
+
+<div class="analogy"><b>Why can fixed weights give a better answer?</b> A student with more time on a hard
+problem does not learn new maths. They do more steps and fix mistakes with what they already know.
+More loops is more time. This is called <em>test-time compute</em>.</div>
+
+<h3 class="step">4. How it is trained</h3>
+
+<p>For each training sample, pick a loop count <code>k</code> at random from 1 to 4. Run the first
+<code>k-1</code> loops without gradients. Put the loss only on the output of loop <code>k</code>.</p>
+
+<table>
+  <thead><tr><th>Sample</th><th>Loop 1</th><th>Loop 2</th><th>Loop 3</th><th>Loop 4</th></tr></thead>
+  <tbody>
+    <tr><td>A (k=1)</td><td><b>loss</b></td><td></td><td></td><td></td></tr>
+    <tr><td>B (k=2)</td><td>no grad</td><td><b>loss</b></td><td></td><td></td></tr>
+    <tr><td>C (k=4)</td><td>no grad</td><td>no grad</td><td>no grad</td><td><b>loss</b></td></tr>
+    <tr><td>D (k=3)</td><td>no grad</td><td>no grad</td><td><b>loss</b></td><td></td></tr>
+  </tbody>
+</table>
+
+<p>Two things follow from this.</p>
+<ul>
+  <li><b>It is cheap.</b> Gradients cross one loop only, so memory is that of a single pass: +0.9% GPU
+  memory and +5.7% time. Full unrolling costs +56.8% and +34.7% for about the same accuracy.</li>
+  <li><b>The output is good after any number of loops.</b> The model has no loop counter as input, so it
+  must apply the same "make this state better" update everywhere. This is what makes early stopping safe.</li>
+</ul>
+
+<h3 class="step">5. When does it stop?</h3>
+
+<div class="eq">delta_k = mean change of camera tokens + mean change of image tokens
+stop if   delta_k &lt; 0.2    or    k = 32          (earliest stop: k = 2)</div>
+
+<p>The rule needs no training and no ground truth. It works because the change falls into two clear
+groups: large (about 3) or near a floor (about 0.05). Any threshold from 0.15 to 0.5 gives the same
+accuracy. On the validation split the model runs 10.3 loops on average.</p>
+
+<h3 class="step">6. The link to deep equilibrium models (DEQ)</h3>
+
+<p>A DEQ looks for a state that the layer no longer changes, called a <b>fixed point</b>:</p>
+
+<div class="eq">z*  =  f( z*, X )</div>
+
+<p>A small example. Apply <code>f(x) = (x + 10) / 2</code> again and again:</p>
+
+<div class="eq">0  →  5  →  7.5  →  8.75  →  ...  →  10</div>
+
+<p>It approaches 10 and stays there. That is what "converges after infinitely many iterations" means.
+Start from 100 instead and you still end at 10. A model with this property is called
+<b>path-independent</b>: the answer depends on the input, not on where you started. Such a model can
+safely use more loops at test time than it saw in training.</p>
+
+<div class="warn">LoopMap is <b>not</b> a DEQ and proves none of this. It only behaves in a similar way:
+going from 32 to 256 loops changes AUC@5 by &minus;0.1, and a noisy state recovers in 2–5 loops.
+A stable state can still be a wrong reconstruction.</div>
+
+<h3 class="step">7. The three benchmarks</h3>
+
+<table>
+  <thead><tr><th>Benchmark</th><th>Input size</th><th>What it tests</th></tr></thead>
+  <tbody>
+    <tr><td><b>TDX</b></td><td>2–128 views, 23 datasets, about 194K image sets</td>
+        <td>Accuracy. Views are picked three ways: <b>T</b> long chains, <b>D</b> dense views of one region, <b>X</b> wide coverage.</td></tr>
+    <tr><td><b>Long context</b></td><td>Whole scenes, up to 2,048 frames</td>
+        <td>Scale. Far beyond the 128 views seen in training.</td></tr>
+    <tr><td><b>SLAM</b></td><td>9 datasets, up to 18K frames, paths up to 5.2 km</td>
+        <td>Camera path over a long video. No SLAM-specific training.</td></tr>
+  </tbody>
+</table>
+
+<p>(LaMAR is just one of the datasets inside these suites, not a model.)</p>
+
+<h3 class="step">8. Main results</h3>
+
+<table>
+  <thead><tr><th>Method</th><th>TDX AUC@1</th><th>TDX AUC@5</th><th>1,025–2,048 frames AUC@5</th></tr></thead>
+  <tbody>
+    <tr><td>VGGT-&Omega; (the backbone)</td><td>22.8</td><td>57.3</td><td>25.9</td></tr>
+    <tr><td>Best feedforward (&pi;<sup>4</sup>)</td><td>20.2</td><td>58.9</td><td>47.3</td></tr>
+    <tr><td>Best classical, full resolution</td><td>38.3 (GLOMAP)</td><td>66.4 (GLOMAP)</td><td>60.6 (COLMAP)</td></tr>
+    <tr><td>LoopMap, K = 1</td><td>31.3</td><td>69.0</td><td>55.8</td></tr>
+    <tr><td>LoopMap, K = 4</td><td>42.6</td><td>77.8</td><td>75.3</td></tr>
+    <tr><td><b>LoopMap, adaptive</b></td><td><b>43.1</b></td><td><b>78.3</b></td><td><b>78.3</b></td></tr>
+  </tbody>
+</table>
+
+<ul>
+  <li><b>Loops, not size.</b> At the same compute, 4 loops reach 67.6 AUC@5. A single pass through a 4&times;
+  deeper network reaches at most 62.1.</li>
+  <li><b>Harder graphs gain more.</b> From radius 1 to radius 7+, one loop drops from 75.5 to 63.0.
+  Adaptive loops drop only from 83.9 to 81.2.</li>
+  <li><b>SLAM.</b> Top two on all 9 benchmarks, mean rank 1.56 against 3.56 for the next method.</li>
+  <li><b>Other backbones.</b> The same recipe adds +5.8 AUC@5 to DA3 and +3.8 to D&eacute;j&agrave; View.</li>
+  <li><b>One model, every SfM style.</b> Incremental, hierarchical and multi-session reconstruction all
+  work without retraining, because new views are simply added to the state and refined together.</li>
+</ul>
+
+<h3 class="step">9. Limitations</h3>
+<ul>
+  <li>No loop is guaranteed to be better than the one before. Training only asks for a good answer at loop <code>k</code>.</li>
+  <li>The stop rule is a heuristic, as the authors say themselves. The 0.2 threshold was picked on a 3% sample of the benchmark scenes.</li>
+  <li>Memory still grows with the number of views (18.4 GB at 100 views, 4.2 s per loop on an A100).</li>
+  <li>SLAM videos are processed offline, as one big image set.</li>
+  <li>Geometry is predicted only up to an unknown global scale.</li>
+  <li>"One hop per layer" is what trained models do in a toy study, not a proven bound.</li>
+  <li>Training data is internal (about 790M images), so the gain mixes the recipe with the data.</li>
+</ul>
+</section>
+
+<!-- ============================================================ -->
+<section class="section key-notes">
+<h2>🖊 Part 2 — My key notes</h2>
+
+<p><b>The takeaway.</b> A network can learn an iterative solver by applying one learned update again
+and again. A harder problem does not need a bigger network. It needs more passes of the same one. This
+joins three things that are usually apart: classical geometric optimization, recurrent networks, and
+test-time scaling.</p>
+
+<p><b>Why I care about it for looped transformers.</b></p>
+<ul>
+  <li>It is the cleanest case I know where looping is clearly about <em>depth</em>: the need for depth is
+  measured (hops), and the gain grows with the measured difficulty (radius).</li>
+  <li>The model has <b>no loop counter</b>. Compare with Hyperloop, which adds a loop embedding, and
+  D&eacute;j&agrave; View, which adds a time embedding and breaks beyond its trained range. Here, any
+  difference between loops must come from the state <code>Z</code> itself.</li>
+  <li>The recipe is a <b>post-training</b> step on a pretrained model, started so that loop 1 equals the
+  old model. That makes it cheap to try on other backbones.</li>
+  <li>Looping only layers 12–23 gives 67.5 AUC@5 against 68.0 for the full loop, at 54% of the compute.
+  Looping only the last layer or only the heads gives nothing. So the loop needs real multi-view capacity inside it.</li>
+</ul>
+
+<p><b>Open question for me.</b> The weights are fixed, but the state changes. So does each loop do the
+same job, or do different loops use different feature subspaces and do different jobs (match, then chain
+poses, then polish)? The paper says the behaviour is "akin to" matching, triangulation and bundle
+adjustment "all at once", but does not measure it. This is the question in the
+<a href="../index.html">thoughts &amp; to-do box</a> of this category, and LoopMap is a good testbed
+since weights and code are released.</p>
+</section>
+
+<footer><a href="../index.html">&larr; Back to blog</a></footer>
+</body>
+</html>
